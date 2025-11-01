@@ -1,0 +1,16 @@
+# Core Dependencies
+gradio>=4.44.0
+numpy>=1.26.0
+opencv-python>=4.8.0
+Pillow>=10.0.0
+python-dotenv>=1.0.0
+
+# AI/ML Libraries
+google-generativeai>=0.3.0
+
+# Utilities
+requests>=2.31.0
+
+# Optional (if you want to add InsightFace later)
+# insightface
+# onnxruntime-gpu  # or onnxruntime for CPU only
