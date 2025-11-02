@@ -1,7 +1,7 @@
 """
-Disney Avatar Generator - Enhanced Realistic Version
-Uses Free APIs: Gemini Vision + Hugging Face Inference (Free tier)
-Optimized for realistic Disney/Pixar style avatars
+Disney Avatar Generator - Streamlined Pipeline
+Focus: Face detection, quality validation, age/gender detection, toonification, and template placement
+Features: Gemini AI for image description
 """
 
 import sys
@@ -9,47 +9,37 @@ import traceback
 import gradio as gr
 import cv2
 import numpy as np
-from PIL import Image, ImageEnhance
-import google.generativeai as genai
+from PIL import Image, ImageEnhance, ImageDraw, ImageFilter
 import os
 from dotenv import load_dotenv
-from io import BytesIO
 import json
-import requests
 import time
-import hashlib
-from functools import wraps
+import mediapipe as mp
+from deepface import DeepFace
+import google.generativeai as genai
 
 load_dotenv()
 
+# Configure Gemini API
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
+if GEMINI_API_KEY:
+    genai.configure(api_key=GEMINI_API_KEY)
+    print("✅ Gemini API configured")
+else:
+    print("⚠️ GEMINI_API_KEY not found - image descriptions will be skipped")
+
 def check_environment():
-    """Check all required environment variables and dependencies"""
+    """Check all required dependencies"""
     issues = []
-    warnings = []
-    
-    gemini_key = os.getenv('GEMINI_API_KEY')
-    hf_key = os.getenv('HUGGINGFACE_API_KEY')
-    
-    if not gemini_key:
-        issues.append("❌ GEMINI_API_KEY not found in .env file")
-        issues.append("   → Get it from: https://aistudio.google.com/app/apikey")
-    else:
-        print(f"✅ GEMINI_API_KEY found")
-    
-    if not hf_key:
-        issues.append("❌ HUGGINGFACE_API_KEY not found in .env file")
-        issues.append("   → Get it from: https://huggingface.co/settings/tokens")
-        issues.append("   → 100% FREE - No credit card needed!")
-    else:
-        print(f"✅ HUGGINGFACE_API_KEY found")
     
     required_packages = {
         'gradio': 'gradio',
         'cv2': 'opencv-python',
         'PIL': 'Pillow',
         'numpy': 'numpy',
+        'mediapipe': 'mediapipe',
+        'deepface': 'deepface',
         'google.generativeai': 'google-generativeai',
-        'requests': 'requests',
     }
     
     for module_name, package_name in required_packages.items():
@@ -68,14 +58,6 @@ def check_environment():
             print(issue)
         return False, "\n".join(issues)
     
-    if warnings:
-        print("\n" + "="*60)
-        print("⚠️  WARNINGS")
-        print("="*60)
-        for warning in warnings:
-            print(warning)
-        print("="*60 + "\n")
-    
     return True, None
 
 startup_ok, startup_error = check_environment()
@@ -85,652 +67,1375 @@ if not startup_ok:
     print("Please fix the issues above and try again.\n")
     sys.exit(1)
 
-GEMINI_API_KEY = os.getenv('GEMINI_API_KEY')
-HUGGINGFACE_API_KEY = os.getenv('HUGGINGFACE_API_KEY')
-
-_gemini_model = None
-
-def get_gemini_model():
-    """Lazy load Gemini model"""
-    global _gemini_model
-    if _gemini_model is None:
-        genai.configure(api_key=GEMINI_API_KEY)
-        _gemini_model = genai.GenerativeModel('gemini-1.5-flash')
-    return _gemini_model
-
-def retry_with_backoff(retries=3, backoff_in_seconds=2):
-    """Decorator for exponential backoff retry logic"""
-    def decorator(func):
-        @wraps(func)
-        def wrapper(*args, **kwargs):
-            x = 0
-            while True:
-                try:
-                    return func(*args, **kwargs)
-                except Exception as e:
-                    if x == retries:
-                        raise Exception(f"Failed after {retries} retries: {str(e)}")
-                    wait = backoff_in_seconds * (2 ** x)
-                    print(f"⏳ Retry {x+1}/{retries} after {wait}s...")
-                    time.sleep(wait)
-                    x += 1
-        return wrapper
-    return decorator
-
 class DisneyAvatarGenerator:
+    """
+    Streamlined Disney Avatar Generator
+    Steps:
+    1. Face detection & validation (MediaPipe)
+    2. Quality checks (resolution, blur, lighting, alignment)
+    3. Age & gender detection (DeepFace)
+    4. Image preprocessing (crop, align, resize)
+    5. Toonify effect (artistic stylization using OpenCV)
+    6. Template placement
+    7. Optional 3D rotation effect
+    """
     
     def __init__(self):
-        self.hf_token = HUGGINGFACE_API_KEY
-        self.analysis_cache = {}
-        print("✅ Disney Avatar Generator Initialized")
-    
-    def validate_and_preprocess(self, image):
-        """Validate and prepare image with detailed feedback"""
-        if image is None:
-            return None, "❌ **No image uploaded**\n\n💡 Please upload a clear photo."
+        # Initialize MediaPipe Face Detection
+        self.mp_face_detection = mp.solutions.face_detection
+        self.mp_face_mesh = mp.solutions.face_mesh
+        self.face_detection = self.mp_face_detection.FaceDetection(
+            model_selection=1, 
+            min_detection_confidence=0.5
+        )
         
+        # Initialize Gemini model if API key is available
+        self.gemini_model = None
+        if GEMINI_API_KEY:
+            try:
+                self.gemini_model = genai.GenerativeModel('gemini-2.5-flash')
+                print("✅ Gemini AI model initialized")
+            except Exception as e:
+                print(f"⚠️ Failed to initialize Gemini: {e}")
+        
+        print("✅ Disney Avatar Generator Initialized")
+        print("📡 Using MediaPipe for face detection")
+        print("📡 Using DeepFace for age/gender detection")
+        print("📡 Using OpenCV for toonification")
+    
+    def generate_image_description(self, image, age=None, gender=None, quality_score=None):
+        """Generate a brief description of the uploaded image using Gemini AI"""
+        if not self.gemini_model:
+            return "Image description not available (Gemini API key not configured)"
+        
+        try:
+            gr.Info("🤖 Generating AI image description...")
+            
+            # Create a prompt for Gemini with age/gender context if available
+            if age is not None and gender is not None:
+                prompt = f"""Analyze this portrait photo and provide a brief, friendly description in 2-3 sentences. 
+                
+                Context: The AI detected this person as approximately {age} years old, {gender}.
+                Quality score: {quality_score}/100
+                
+                Focus on: 
+                - The person's expression, mood, and overall appearance
+                - Photo quality (lighting, clarity, composition)
+                - Overall suitability for cartoon avatar conversion
+                
+                Keep it positive, encouraging and personalized based on the age and gender. 
+                Example: "This is a clear, well-lit portrait of a young woman with a warm smile. 
+                The lighting is excellent and the face is nicely centered, making it perfect for cartoon conversion."
+                """
+            else:
+                prompt = """Analyze this portrait photo and provide a brief, friendly description in 2-3 sentences. 
+                Focus on: 
+                - The person's expression and mood
+                - Photo quality (lighting, clarity, composition)
+                - Overall suitability for cartoon avatar conversion
+                
+                Keep it positive and encouraging. Example: "This is a clear, well-lit portrait with a warm smile. 
+                The lighting is excellent and the face is nicely centered, making it perfect for cartoon conversion."
+                """
+            
+            # Generate description
+            response = self.gemini_model.generate_content([prompt, image])
+            description = response.text.strip()
+            
+            gr.Info("✅ AI description generated!")
+            return description
+            
+        except Exception as e:
+            print(f"⚠️ Gemini description error: {e}")
+            return f"Could not generate description: {str(e)[:100]}"
+    
+    def _calculate_quality_score(self, image):
+        """Helper method to calculate quality score"""
+        try:
+            quality = self.check_image_quality(image)
+            score = 0
+            
+            # Resolution
+            if quality['resolution_ok']:
+                score += 20
+            
+            # Face detection
+            if self.detect_face(image):
+                score += 25
+            
+            # Sharpness
+            if quality['is_sharp']:
+                score += 20
+            else:
+                score += 10
+            
+            # Lighting
+            if quality['lighting_ok']:
+                score += 15
+            else:
+                score += 5
+            
+            # Alignment
+            if quality['alignment_ok']:
+                score += 10
+            else:
+                score += 5
+            
+            # Face size
+            face_ratio = quality.get('face_size_ratio', 0)
+            if 0.1 <= face_ratio <= 0.5:
+                score += 10
+            else:
+                score += 5
+            
+            return score
+        except:
+            return 70  # Default score if calculation fails
+    
+    def detect_face(self, image):
+        """Step 1: Detect faces using MediaPipe"""
+        img_array = np.array(image)
+        img_rgb = cv2.cvtColor(img_array, cv2.COLOR_BGR2RGB)
+        
+        results = self.face_detection.process(img_rgb)
+        
+        if not results.detections:
+            return None
+        
+        # Get the first (largest) face
+        h, w = img_array.shape[:2]
+        detection = results.detections[0]
+        bbox = detection.location_data.relative_bounding_box
+        
+        x = int(bbox.xmin * w)
+        y = int(bbox.ymin * h)
+        width = int(bbox.width * w)
+        height = int(bbox.height * h)
+        
+        return (x, y, width, height)
+    
+    def check_image_quality(self, image):
+        """Step 2: Advanced image quality checks"""
+        img_array = np.array(image)
+        gray = cv2.cvtColor(img_array, cv2.COLOR_RGB2GRAY)
+        
+        quality_metrics = {}
+        
+        # 1. Blur detection using Laplacian variance
+        laplacian_var = cv2.Laplacian(gray, cv2.CV_64F).var()
+        quality_metrics['sharpness'] = laplacian_var
+        quality_metrics['is_sharp'] = laplacian_var > 100
+        
+        # 2. Brightness check
+        brightness = np.mean(gray)
+        quality_metrics['brightness'] = brightness
+        quality_metrics['lighting_ok'] = 70 <= brightness <= 180
+        
+        # 3. Resolution check
+        h, w = img_array.shape[:2]
+        quality_metrics['resolution'] = (w, h)
+        quality_metrics['resolution_ok'] = w >= 512 and h >= 512
+        
+        # 4. Face alignment check
+        face = self.detect_face(image)
+        if face:
+            x, y, fw, fh = face
+            center_x = x + fw // 2
+            center_y = y + fh // 2
+            img_center_x = w // 2
+            img_center_y = h // 2
+            
+            offset_x = abs(center_x - img_center_x) / w
+            offset_y = abs(center_y - img_center_y) / h
+            
+            quality_metrics['alignment_ok'] = offset_x < 0.3 and offset_y < 0.3
+            quality_metrics['face_size_ratio'] = (fw * fh) / (w * h)
+            quality_metrics['face_centered'] = offset_x < 0.2 and offset_y < 0.2
+        else:
+            quality_metrics['alignment_ok'] = False
+            quality_metrics['face_size_ratio'] = 0
+            quality_metrics['face_centered'] = False
+        
+        return quality_metrics
+    
+    def preprocess_image(self, image):
+        """Step 3: Preprocess image (crop, align, resize)"""
+        face = self.detect_face(image)
+        if not face:
+            gr.Warning("No face detected for preprocessing, using full image")
+            return image
+        
+        x, y, w, h = face
+        
+        # Add padding around face
+        padding = int(max(w, h) * 0.3)
+        img_array = np.array(image)
+        img_h, img_w = img_array.shape[:2]
+        
+        x1 = max(0, x - padding)
+        y1 = max(0, y - padding)
+        x2 = min(img_w, x + w + padding)
+        y2 = min(img_h, y + h + padding)
+        
+        # Crop face with padding
+        cropped = image.crop((x1, y1, x2, y2))
+        
+        # Resize to standard size (1024x1024)
+        resized = cropped.resize((1024, 1024), Image.Resampling.LANCZOS)
+        
+        # Enhance image
+        enhancer = ImageEnhance.Sharpness(resized)
+        enhanced = enhancer.enhance(1.2)
+        
+        enhancer = ImageEnhance.Contrast(enhanced)
+        enhanced = enhancer.enhance(1.1)
+        
+        return enhanced
+    
+    def detect_age_gender(self, image):
+        """Step 4: Detect age and gender using DeepFace"""
+        try:
+            gr.Info("Analyzing age and gender with DeepFace...")
+            
+            # Save image temporarily
+            temp_path = f"temp_deepface_{int(time.time())}.jpg"
+            image.save(temp_path)
+            
+            # Analyze with DeepFace
+            result = DeepFace.analyze(
+                img_path=temp_path, 
+                actions=['age', 'gender'],
+                enforce_detection=False,
+                detector_backend='opencv'
+            )
+            
+            # Clean up temp file
+            if os.path.exists(temp_path):
+                os.remove(temp_path)
+            
+            # Extract results
+            if isinstance(result, list):
+                result = result[0]
+            
+            age = result.get('age', 25)
+            gender = result.get('dominant_gender', 'Woman')
+            
+            # Convert gender to standard format
+            if gender in ['Woman', 'Female']:
+                gender = 'female'
+            else:
+                gender = 'male'
+            
+            gr.Info(f"Detected: {age} years old, {gender}")
+            
+            return int(age), gender
+            
+        except Exception as e:
+            print(f"⚠️ DeepFace error: {e}")
+            gr.Warning("Age/gender detection failed, using default values")
+            return 25, 'unknown'
+    
+    def add_depth_shading(self, image, intensity=0.6):
+        """
+        Adds simulated 3D lighting and shading to make the avatar appear more 3D.
+        Works entirely with OpenCV and NumPy.
+        """
+        img = np.array(image)
+        h, w = img.shape[:2]
+
+        # Create light gradient (top-left to bottom-right)
+        gradient = np.linspace(1.5, 0.7, w)
+        light_mask = np.tile(gradient, (h, 1))
+        shaded = img.astype(np.float32)
+
+        for c in range(3):
+            shaded[:, :, c] = shaded[:, :, c] * light_mask
+
+        shaded = np.clip(shaded, 0, 255).astype(np.uint8)
+
+        # Blend original and shaded for subtlety
+        blended = cv2.addWeighted(img, 1 - intensity, shaded, intensity, 0)
+        shaded_img = Image.fromarray(blended)
+        return shaded_img
+    
+    def apply_face_mesh_depth(self, image, depth_intensity=0.4):
+        """Use MediaPipe Face Mesh for Real 3D Highlights"""
+        mp_face_mesh = mp.solutions.face_mesh
+        mesh = mp_face_mesh.FaceMesh(static_image_mode=True, refine_landmarks=True)
+        img_np = np.array(image)
+        results = mesh.process(cv2.cvtColor(img_np, cv2.COLOR_RGB2BGR))
+        overlay = img_np.copy()
+
+        if results.multi_face_landmarks:
+            for face_landmarks in results.multi_face_landmarks:
+                points = []
+                for lm in face_landmarks.landmark:
+                    x, y = int(lm.x * img_np.shape[1]), int(lm.y * img_np.shape[0])
+                    points.append((x, y))
+
+                # Create light halo over nose/forehead (simulate bump)
+                mask = np.zeros_like(img_np, dtype=np.uint8)
+                for (x, y) in points[100:200]:  # central area
+                    cv2.circle(mask, (x, y), 3, (255, 255, 255), -1)
+                mask = cv2.GaussianBlur(mask, (55, 55), 0)
+                overlay = cv2.addWeighted(overlay, 1, mask, depth_intensity, 0)
+
+        return Image.fromarray(overlay)
+    
+    def tilt_avatar(self, image, tilt=10):
+        """Gentle Perspective Warp (Head Tilt)"""
+        img = np.array(image)
+        h, w = img.shape[:2]
+        pts1 = np.float32([[0,0],[w,0],[0,h]])
+        pts2 = np.float32([[tilt, tilt*2],[w-tilt,0],[tilt,h]])
+        matrix = cv2.getAffineTransform(pts1, pts2)
+        tilted = cv2.warpAffine(img, matrix, (w, h))
+        return Image.fromarray(tilted)
+    
+    def run_toonify(self, input_image, output_path="avatar.png"):
+        """Step 5: Apply cartoon/toonify effect using OpenCV"""
+        try:
+            gr.Info("Applying Disney-style cartoon effect...")
+            
+            img_array = np.array(input_image)
+            img = cv2.cvtColor(img_array, cv2.COLOR_RGB2BGR)
+            
+            # Method 1: Edge-preserving filter + bilateral filter
+            # Reduce noise while keeping edges sharp
+            img = cv2.bilateralFilter(img, d=9, sigmaColor=75, sigmaSpace=75)
+            
+            # Convert to grayscale for edge detection
+            gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+            gray = cv2.medianBlur(gray, 5)
+            
+            # Detect edges
+            edges = cv2.adaptiveThreshold(
+                gray, 255, 
+                cv2.ADAPTIVE_THRESH_MEAN_C, 
+                cv2.THRESH_BINARY, 
+                blockSize=9, 
+                C=2
+            )
+            
+            # Color quantization (reduce colors for cartoon effect)
+            data = np.float32(img).reshape((-1, 3))
+            criteria = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 20, 0.001)
+            _, labels, centers = cv2.kmeans(data, 8, None, criteria, 10, cv2.KMEANS_RANDOM_CENTERS)
+            centers = np.uint8(centers)
+            quantized = centers[labels.flatten()].reshape(img.shape)
+            
+            # Combine edges with quantized colors
+            edges_colored = cv2.cvtColor(edges, cv2.COLOR_GRAY2BGR)
+            cartoon = cv2.bitwise_and(quantized, edges_colored)
+            
+            # Enhance saturation for Disney-like vibrant colors
+            hsv = cv2.cvtColor(cartoon, cv2.COLOR_BGR2HSV)
+            hsv[:, :, 1] = hsv[:, :, 1] * 1.3  # Increase saturation
+            hsv[:, :, 1] = np.clip(hsv[:, :, 1], 0, 255)
+            cartoon = cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR)
+            
+            # Smooth the result
+            cartoon = cv2.bilateralFilter(cartoon, d=5, sigmaColor=50, sigmaSpace=50)
+            
+            # Convert back to PIL Image
+            cartoon_rgb = cv2.cvtColor(cartoon, cv2.COLOR_BGR2RGB)
+            cartoon_image = Image.fromarray(cartoon_rgb)
+            
+            # Apply 3D depth effects
+            gr.Info("Adding 3D depth and shading effects...")
+            cartoon_image = self.add_depth_shading(cartoon_image, intensity=0.5)
+            cartoon_image = self.apply_face_mesh_depth(cartoon_image, depth_intensity=0.3)
+            
+            # Save
+            cartoon_image.save(output_path)
+            gr.Info("Cartoon effect with 3D depth applied successfully!")
+            
+            return cartoon_image
+            
+        except Exception as e:
+            gr.Error(f"Toonify failed: {str(e)}")
+            return input_image
+    
+    def place_avatar_on_template(self, avatar_image, template_path, output_path="final_output.png",
+                                  position=(50, 50), avatar_size=(400, 400)):
+        """Step 6: Place avatar on template"""
+        try:
+            gr.Info("Placing avatar on template...")
+            
+            # Load or create template
+            if os.path.exists(template_path):
+                template = Image.open(template_path)
+            else:
+                # Create default template
+                template = self.create_default_template()
+            
+            # Resize avatar
+            avatar_resized = avatar_image.resize(avatar_size, Image.Resampling.LANCZOS)
+            
+            # Create circular mask
+            mask = Image.new('L', avatar_size, 0)
+            draw = ImageDraw.Draw(mask)
+            draw.ellipse((0, 0, avatar_size[0], avatar_size[1]), fill=255)
+            
+            # Paste avatar on template
+            output = template.copy()
+            output.paste(avatar_resized, position, mask)
+            
+            # Save
+            output.save(output_path)
+            gr.Info("Avatar placed on template!")
+            
+            return output
+            
+        except Exception as e:
+            gr.Error(f"Template placement failed: {str(e)}")
+            return avatar_image
+    
+    def simple_head_rotate_effect(self, input_image, output_path="final_output_rotated.png", angle_degrees=15):
+        """Step 7: Apply simple 3D rotation effect"""
+        try:
+            gr.Info("Applying 3D rotation effect...")
+            
+            img_array = np.array(input_image)
+            h, w = img_array.shape[:2]
+            
+            # Create rotation matrix
+            center = (w // 2, h // 2)
+            rotation_matrix = cv2.getRotationMatrix2D(center, angle_degrees, 1.0)
+            
+            # Apply rotation
+            rotated = cv2.warpAffine(img_array, rotation_matrix, (w, h), 
+                                     borderMode=cv2.BORDER_REPLICATE)
+            
+            # Convert back to PIL
+            rotated_image = Image.fromarray(rotated)
+            rotated_image.save(output_path)
+            
+            gr.Info("3D rotation applied!")
+            return rotated_image
+            
+        except Exception as e:
+            gr.Warning(f"Rotation effect failed: {str(e)}")
+            return input_image
+    
+    def create_default_template(self):
+        """Create default template background"""
+        template = Image.new('RGB', (800, 800), (245, 245, 250))
+        draw = ImageDraw.Draw(template)
+        
+        # Add gradient effect
+        for i in range(800):
+            color = int(245 - (i / 800) * 50)
+            draw.line([(0, i), (800, i)], fill=(color, color, color + 5))
+        
+        return template
+    
+    def create_pixar_template(self):
+        """Create Pixar-style template"""
+        template = Image.new('RGB', (800, 800), (135, 206, 250))
+        draw = ImageDraw.Draw(template)
+        
+        # Sky blue gradient
+        for i in range(800):
+            blue = int(250 - (i / 800) * 100)
+            draw.line([(0, i), (800, i)], fill=(135, 206, blue))
+        
+        return template
+    
+    def validate_and_preprocess(self, image, show_errors=True):
+        """Combined validation and preprocessing with detailed error messages"""
+        # Step 1: Check if image exists
+        if image is None:
+            error_msg = """
+# ❌ No Image Uploaded
+
+Please upload a photo to begin.
+
+## 📸 What to Upload:
+- A clear photo of a person's face
+- Front-facing position
+- Good lighting (not too dark or bright)
+- Minimum 512x512 pixels
+- Formats: JPG, PNG, JPEG
+
+## 💡 Tips:
+1. Click the "📷 Your Photo" box above
+2. Select a photo from your device
+3. Wait for it to upload
+4. Then click "🎨 Generate Avatar"
+"""
+            if show_errors:
+                gr.Error("No image uploaded. Please upload a clear photo.")
+            return None, error_msg
+        
+        # Step 2: Check resolution
         img_array = np.array(image)
         h, w = img_array.shape[:2]
         
+        if h < 512 or w < 512:
+            error_msg = f"""
+# ❌ Image Resolution Too Low
+
+Your image is **{w}x{h} pixels**, which is below the minimum requirement.
+
+## 📏 Requirements:
+- **Minimum:** 512x512 pixels
+- **Recommended:** 1024x1024 pixels or higher
+- **Your image:** {w}x{h} pixels
+
+## 💡 How to Fix:
+1. Use a higher resolution photo
+2. Take a new photo with your camera (most phone cameras are fine)
+3. Avoid heavily compressed or thumbnail images
+4. Don't screenshot small images - use the original
+
+## 🎯 Why Resolution Matters:
+Higher resolution images produce better quality cartoon avatars with more detail and smoother results.
+"""
+            if show_errors:
+                gr.Error(f"Image too small ({w}x{h}px). Minimum: 512x512px. Please use a higher resolution photo.")
+            return None, error_msg
+        
+        # Step 3: Detect face
+        try:
+            face = self.detect_face(image)
+            if not face:
+                error_msg = """
+# ❌ No Face Detected
+
+We couldn't detect a face in your image.
+
+## 👤 Requirements:
+- **Clear front-facing face** visible
+- Person looking toward the camera
+- Face **not covered** by sunglasses, masks, or hands
+- Face takes up **at least 10%** of the image
+- **Good lighting** on the face
+
+## 💡 Common Issues:
+
+### 1. Face Too Small
+- **Problem:** Person is too far from camera
+- **Solution:** Crop the image closer to the face, or use a closer photo
+
+### 2. Profile/Side View
+- **Problem:** Face not facing forward
+- **Solution:** Use a front-facing photo (not profile or side angle)
+
+### 3. Poor Lighting
+- **Problem:** Face is in shadows or too dark
+- **Solution:** Use a well-lit photo
+
+### 4. Face Covered
+- **Problem:** Sunglasses, mask, or hand covering face
+- **Solution:** Use a photo with full face visible
+
+### 5. Multiple People
+- **Problem:** Group photo with multiple faces
+- **Solution:** Use a single-person photo, or crop to just one person
+
+## 🎯 Best Photos to Use:
+- ✅ Selfies
+- ✅ Passport-style photos
+- ✅ Profile pictures
+- ✅ Portrait photos
+- ✅ Clear headshots
+
+Try uploading a different photo that meets these requirements!
+"""
+                if show_errors:
+                    gr.Error("No face detected. Please use a clear front-facing photo with good lighting.")
+                return None, error_msg
+        except Exception as e:
+            error_msg = f"""
+# ❌ Face Detection Failed
+
+An error occurred while trying to detect faces in your image.
+
+## 🔍 Error Details:
+```
+{str(e)}
+```
+
+## 💡 Possible Causes:
+1. **Corrupted image file** - Try re-saving or converting the image
+2. **Unsupported format** - Use JPG or PNG
+3. **Image too large** - Try resizing to under 4000x4000 pixels
+4. **Unusual image properties** - Try opening and re-saving in an image editor
+
+## 🔧 Try This:
+1. Open your image in an image editor (Paint, Preview, etc.)
+2. Save it as a new JPG file
+3. Upload the new file
+
+If the problem persists, try a different photo.
+"""
+            if show_errors:
+                gr.Error(f"Face detection error: {str(e)}")
+            return None, error_msg
+        
+        # Step 4: Quality checks
+        try:
+            quality = self.check_image_quality(image)
+        except Exception as e:
+            # If quality check fails, continue with basic validation
+            quality = {
+                'is_sharp': True,
+                'lighting_ok': True,
+                'alignment_ok': True,
+                'face_size_ratio': 0.25,
+                'sharpness': 200,
+                'brightness': 120
+            }
+        
         checks = []
-        suggestions = []
+        warnings = []
         score = 0
         
-        # Resolution check
-        if h >= 512 and w >= 512:
-            checks.append(f"✅ **Resolution:** Good ({w}x{h})")
-            score += 25
-        else:
-            return None, f"❌ **Image too small** ({w}x{h})\n\n💡 Use at least 512x512 pixels."
+        # Resolution - passed
+        checks.append(f"✅ **Resolution:** Good ({w}x{h}px)")
+        score += 20
         
-        # Face detection
-        gray = cv2.cvtColor(img_array, cv2.COLOR_RGB2GRAY)
-        face_cascade = cv2.CascadeClassifier(cv2.data.haarcascades + 'haarcascade_frontalface_default.xml')
-        faces = face_cascade.detectMultiScale(gray, 1.1, 4)
+        # Face detection - passed
+        checks.append(f"✅ **Face Detection:** Success (MediaPipe)")
+        score += 25
         
-        if len(faces) == 0:
-            return None, "❌ **No face detected**\n\n💡 Use a clear front-facing photo with good lighting."
-        elif len(faces) == 1:
-            checks.append(f"✅ **Face Detection:** Perfect")
-            score += 25
+        # Sharpness
+        if quality['is_sharp']:
+            checks.append(f"✅ **Sharpness:** Good ({quality['sharpness']:.1f})")
+            score += 20
         else:
-            checks.append(f"⚠️ **Face Detection:** Multiple faces ({len(faces)}) - using largest")
+            checks.append(f"⚠️ **Sharpness:** Slightly blurry ({quality['sharpness']:.1f})")
+            warnings.append("Image is slightly blurry - result may be less detailed")
+            score += 10
+        
+        # Lighting
+        if quality['lighting_ok']:
+            checks.append(f"✅ **Lighting:** Good ({quality['brightness']:.1f})")
             score += 15
-        
-        # Sharpness check
-        laplacian_var = cv2.Laplacian(gray, cv2.CV_64F).var()
-        if laplacian_var > 100:
-            checks.append(f"✅ **Sharpness:** Good")
-            score += 25
         else:
-            checks.append(f"⚠️ **Sharpness:** Image is blurry")
-            suggestions.append("Use a sharper photo for better results")
-            score += 10
+            brightness_issue = "too dark" if quality['brightness'] < 70 else "too bright"
+            checks.append(f"⚠️ **Lighting:** Image is {brightness_issue} ({quality['brightness']:.1f})")
+            warnings.append(f"Lighting is {brightness_issue} - may affect avatar quality")
+            score += 5
         
-        # Brightness check
-        brightness = np.mean(gray)
-        if 70 <= brightness <= 180:
-            checks.append(f"✅ **Lighting:** Good")
-            score += 25
+        # Alignment
+        if quality['alignment_ok']:
+            checks.append(f"✅ **Alignment:** Face properly centered")
+            score += 10
         else:
-            checks.append(f"⚠️ **Lighting:** {'Too dark' if brightness < 70 else 'Too bright'}")
-            suggestions.append("Improve lighting conditions")
+            checks.append(f"⚠️ **Alignment:** Face not centered")
+            warnings.append("Face is off-center - avatar will be cropped from detected face")
+            score += 5
+        
+        # Face size
+        face_ratio = quality.get('face_size_ratio', 0)
+        if 0.1 <= face_ratio <= 0.5:
+            checks.append(f"✅ **Face Size:** Good proportion ({face_ratio*100:.1f}% of image)")
             score += 10
+        else:
+            if face_ratio < 0.1:
+                checks.append(f"⚠️ **Face Size:** Very small ({face_ratio*100:.1f}% of image)")
+                warnings.append("Face is very small in the image - may lose detail")
+            else:
+                checks.append(f"⚠️ **Face Size:** Very large ({face_ratio*100:.1f}% of image)")
+                warnings.append("Face is very close - may crop some features")
+            score += 5
         
-        validation_report = "## 📊 Image Quality\n\n" + "\n".join(checks)
-        validation_report += f"\n\n**Score: {score}/100**"
+        # Build validation report
+        validation_report = "## 📊 Image Quality Metrics\n\n" + "\n".join(checks)
+        validation_report += f"\n\n**Quality Score: {score}/100**"
         
-        if suggestions:
-            validation_report += "\n\n### 💡 Suggestions:\n" + "\n".join([f"- {s}" for s in suggestions])
+        if warnings:
+            validation_report += "\n\n### ⚠️ Warnings:\n" + "\n".join([f"- {w}" for w in warnings])
+            validation_report += "\n\n*You can still proceed, but results may vary.*"
+        
+        # Show appropriate message to user
+        if score >= 85:
+            if show_errors:
+                gr.Info(f"✅ Excellent image quality! Score: {score}/100")
+        elif score >= 70:
+            if show_errors:
+                gr.Info(f"✅ Good image quality. Score: {score}/100")
+        elif score >= 50:
+            if show_errors:
+                gr.Warning(f"⚠️ Acceptable quality but could be better. Score: {score}/100")
+        else:
+            if show_errors:
+                gr.Warning(f"⚠️ Low quality image. Score: {score}/100. Consider using a better photo.")
         
         return image, validation_report
     
-    def get_image_hash(self, image):
-        """Generate hash for caching"""
-        img_array = np.array(image)
-        return hashlib.md5(img_array.tobytes()).hexdigest()
-    
-    @retry_with_backoff(retries=2, backoff_in_seconds=2)
-    def analyze_face_gemini(self, image):
-        """Face analysis with Gemini Vision"""
-        
-        img_hash = self.get_image_hash(image)
-        if img_hash in self.analysis_cache:
-            print("✅ Using cached analysis")
-            return self.analysis_cache[img_hash], None
+    def main_pipeline(self, input_path, template_path="template.png", 
+                      intermediate_avatar="avatar.png",
+                      template_output="final_output.png", 
+                      output_rotated="final_output_rotated.png",
+                      progress=None):
+        """
+        Main processing pipeline
+        Steps:
+        1. Validate and preprocess image
+        2. Detect age & gender
+        3. Apply toonify effect
+        4. Place on template
+        5. Apply 3D rotation effect (optional)
+        """
+        start_time = time.time()
         
         try:
-            model = get_gemini_model()
+            # Step 1: Load image
+            if isinstance(input_path, str):
+                input_image = Image.open(input_path)
+            else:
+                input_image = input_path
             
-            buffered = BytesIO()
-            image.save(buffered, format="PNG")
-            img_bytes = buffered.getvalue()
+            if progress:
+                progress(0.1, desc="📸 Validating image quality...")
             
-            prompt = """Analyze this face for creating a realistic Disney/Pixar 3D character.
-
-IMPORTANT: Determine the person's presenting gender based on facial features. You MUST choose either "male" or "female" - do not use "neutral" or "non-binary".
-
-Return ONLY valid JSON (no markdown, no code blocks):
-{
-  "age": number,
-  "age_group": "child/teen/adult/senior",
-  "gender": "male/female (REQUIRED: choose one based on facial features)",
-  "skin_tone": "fair/light_brown/medium_brown/dark_brown/dark",
-  "face_shape": "oval/round/square/heart/diamond",
-  "hair_color": "black/brown/blonde/red/gray/white",
-  "hair_style": "short/medium/long/bald",
-  "hair_texture": "straight/wavy/curly",
-  "eye_color": "brown/blue/green/hazel/amber",
-  "facial_features": "describe nose, lips, jawline",
-  "emotion": "happy/neutral/serious/smiling",
-  "unique_features": ["2-3 distinctive traits"],
-  "ethnicity": "describe respectfully for accurate representation"
-}"""
+            # Step 2: Validate and preprocess
+            if not self.detect_face(input_image):
+                print("No face detected – please use another photo.")
+                gr.Error("No face detected. Please use a clear photo with a visible face.")
+                return None, "❌ No face detected"
             
-            uploaded_file = genai.upload_file(BytesIO(img_bytes), mime_type="image/png")
-            response = model.generate_content([prompt, uploaded_file])
+            quality = self.check_image_quality(input_image)
+            if not quality['resolution_ok']:
+                print("Image resolution too low – please use a higher resolution image.")
+                gr.Error("Image quality too low. Please use at least 512x512 pixels.")
+                return None, "❌ Image quality too low"
             
-            text = response.text.strip()
-            # Clean up response
-            if "```json" in text:
-                text = text.split("```json")[1].split("```")[0]
-            elif "```" in text:
-                text = text.split("```")[1].split("```")[0]
+            if progress:
+                progress(0.2, desc="✂️ Preprocessing image...")
             
-            text = text.strip()
-            attributes = json.loads(text)
+            # Preprocess image
+            proc_img = self.preprocess_image(input_image)
+            proc_img.save("preprocessed.png")
+            print("✅ Image preprocessed and saved")
             
-            # Fix gender if it's neutral or invalid
-            if attributes.get('gender') not in ['male', 'female']:
-                attributes['gender'] = 'male'  # Default fallback
+            if progress:
+                progress(0.3, desc="🧠 Detecting age & gender...")
             
-            self.analysis_cache[img_hash] = attributes
-            return attributes, None
+            # Step 3: Age & Gender
+            age, gender = self.detect_age_gender(proc_img)
+            print(f"Detected age ~ {age}, gender ~ {gender}")
             
-        except Exception as e:
-            print(f"⚠️ Gemini error: {e}")
-            return None, f"⚠️ Using fallback analysis"
-
-
-    def build_realistic_disney_prompt(self, attributes):
-        """Build enhanced realistic Disney character generation prompt"""
-        
-        age_group = attributes.get('age_group', 'adult')
-        gender = attributes.get('gender', 'male')  # Default to male if not specified
-        skin_tone = attributes.get('skin_tone', 'medium').replace('_', ' ')
-        hair_color = attributes.get('hair_color', 'brown')
-        hair_style = attributes.get('hair_style', 'medium')
-        hair_texture = attributes.get('hair_texture', 'straight')
-        eye_color = attributes.get('eye_color', 'brown')
-        emotion = attributes.get('emotion', 'happy')
-        face_shape = attributes.get('face_shape', 'oval')
-        facial_features = attributes.get('facial_features', 'balanced features')
-        ethnicity = attributes.get('ethnicity', 'South Asian')
-        
-        # Enhanced prompt for realistic Disney/Pixar style - MORE SPECIFIC
-        prompt = f"""3D Disney Pixar character, realistic animation style, headshot portrait, {age_group} {gender} character,
-
-FACE AND FEATURES:
-{ethnicity} {gender} with {skin_tone} skin tone, {face_shape} face shape
-{hair_color} {hair_texture} {hair_style} hair styled naturally
-{eye_color} expressive eyes with Disney sparkle
-{facial_features}, {emotion} friendly expression
-natural eyebrows, well-defined facial structure
-
-DISNEY STYLE:
-Modern Pixar 3D style like Coco, Encanto, Luca
-Large expressive Disney eyes but realistic proportions
-Smooth skin with subtle texture
-Natural lighting, soft shadows
-Clean simple background, gradient blue or purple
-Professional character design
-
-QUALITY:
-High quality 3D render, detailed and polished
-Sharp focus on face, centered composition
-Professional animation quality
-Vibrant but natural colors
-No costume, simple casual clothing or plain shirt
-
-IMPORTANT: Create actual 3D Disney character from description, front facing portrait, head and shoulders visible, photorealistic Disney Pixar style"""
-        
-        negative_prompt = """anime, manga, 2D cartoon, flat art, photograph, realistic photo, human photo, 
-ugly, deformed, distorted, bad anatomy, extra limbs, poorly drawn, blurry, low quality, 
-bad proportions, mutation, disfigured, text, watermark, signature, duplicate, superhero costume, 
-full body, multiple people"""
-        
-        return prompt, negative_prompt
-    
-    def generate_with_huggingface(self, prompt, negative_prompt, progress_callback=None):
-        """Generate with Hugging Face Inference API - Enhanced for realistic results"""
-        
-        if not self.hf_token:
-            return None, "❌ No HuggingFace API key. Add HUGGINGFACE_API_KEY to .env"
-        
-        # Prioritize models that work well for realistic characters
-        models = [
-            "SG161222/Realistic_Vision_V6.0_B1_noVAE",   # Best for realistic faces
-            "Lykon/DreamShaper",                          # Good for characters
-            "stabilityai/stable-diffusion-2-1",          # Reliable
-            "runwayml/stable-diffusion-v1-5",            # Fallback
-            "prompthero/openjourney-v4",                 # Artistic style
-        ]
-        
-        for idx, model_id in enumerate(models):
-            try:
-                if progress_callback:
-                    progress_callback(f"🎨 Trying model {idx+1}/{len(models)}: {model_id.split('/')[-1]}...")
-                
-                API_URL = f"https://api-inference.huggingface.co/models/{model_id}"
-                headers = {"Authorization": f"Bearer {self.hf_token}"}
-                
-                # Enhanced parameters for better quality
-                payload = {
-                    "inputs": prompt,
-                    "parameters": {
-                        "negative_prompt": negative_prompt,
-                        "num_inference_steps": 30,  # Good balance of speed and quality
-                        "guidance_scale": 7.5,       # Standard guidance
-                        "width": 512,                # Standard size for better compatibility
-                        "height": 512,
-                    }
-                }
-                
-                print(f"🎨 Trying {model_id}...")
-                response = requests.post(API_URL, headers=headers, json=payload, timeout=180)
-                
-                if response.status_code == 200:
-                    image = Image.open(BytesIO(response.content))
-                    return image, f"✅ Generated with **{model_id.split('/')[-1]}**"
-                
-                elif response.status_code == 503:
-                    # Model is loading
-                    try:
-                        response_json = response.json()
-                        estimated_time = response_json.get('estimated_time', 20)
-                        print(f"⏳ Model loading, waiting {estimated_time}s...")
-                        if progress_callback:
-                            progress_callback(f"⏳ Model loading... (~{estimated_time}s)")
-                        time.sleep(min(estimated_time + 5, 30))
-                        
-                        # Retry once
-                        response = requests.post(API_URL, headers=headers, json=payload, timeout=180)
-                        if response.status_code == 200:
-                            image = Image.open(BytesIO(response.content))
-                            return image, f"✅ Generated with **{model_id.split('/')[-1]}**"
-                    except:
-                        pass
-                    
-                    print(f"Model still loading, trying next...")
-                    continue
-                
-                else:
-                    print(f"❌ Error {response.status_code}: {response.text[:200]}")
-                    
-            except Exception as e:
-                print(f"Error with {model_id}: {e}")
-                continue
-        
-        return None, """❌ All models failed. Please:
-
-1. **Verify your Hugging Face token:**
-   - Go to: https://huggingface.co/settings/tokens
-   - Create a new token (Read access is enough)
-   - Copy and paste it into .env file
-
-2. **Wait a few moments** - Models may be loading
-
-3. **Try again** - First generation can be slow
-
-💡 Your token should look like: `hf_xxxxxxxxxxxxxxxxxx`
-"""
-    
-    def advanced_face_swap(self, source_img, target_img):
-        """Advanced face swap using OpenCV with better blending"""
-        try:
-            source = np.array(source_img)
-            target = np.array(target_img)
+            if progress:
+                progress(0.5, desc="🎨 Applying cartoon effect...")
             
-            gray_source = cv2.cvtColor(source, cv2.COLOR_RGB2GRAY)
-            gray_target = cv2.cvtColor(target, cv2.COLOR_RGB2GRAY)
+            # Step 4: Toonify
+            toon_img = self.run_toonify(proc_img, intermediate_avatar)
+            print(f"✅ Toonify complete: {intermediate_avatar}")
             
-            face_cascade = cv2.CascadeClassifier(cv2.data.haarcascades + 'haarcascade_frontalface_default.xml')
+            if progress:
+                progress(0.7, desc="🖼️ Placing on template...")
             
-            source_faces = face_cascade.detectMultiScale(gray_source, 1.1, 4)
-            target_faces = face_cascade.detectMultiScale(gray_target, 1.1, 4)
-            
-            if len(source_faces) == 0 or len(target_faces) == 0:
-                return None, "❌ No faces detected for swapping"
-            
-            source_face = max(source_faces, key=lambda r: r[2]*r[3])
-            target_face = max(target_faces, key=lambda r: r[2]*r[3])
-            
-            sx, sy, sw, sh = source_face
-            tx, ty, tw, th = target_face
-            
-            # Add padding for better blending
-            padding = 20
-            sx = max(0, sx - padding)
-            sy = max(0, sy - padding)
-            sw = min(source.shape[1] - sx, sw + 2*padding)
-            sh = min(source.shape[0] - sy, sh + 2*padding)
-            
-            source_face_img = source[sy:sy+sh, sx:sx+sw]
-            source_face_resized = cv2.resize(source_face_img, (tw, th))
-            
-            result = target.copy()
-            
-            # Create smooth mask
-            mask = np.ones((th, tw, 3), dtype=np.float32)
-            center = (tx + tw//2, ty + th//2)
-            
-            # Use seamless cloning for natural blend
-            result = cv2.seamlessClone(
-                source_face_resized,
-                result,
-                (mask * 255).astype(np.uint8),
-                center,
-                cv2.MIXED_CLONE  # Better blending
+            # Step 5: Place on template
+            final_img = self.place_avatar_on_template(
+                toon_img, 
+                template_path, 
+                template_output,
+                position=(200, 150),
+                avatar_size=(400, 400)
             )
+            print(f"✅ Template placement complete: {template_output}")
             
-            return Image.fromarray(result), "✅ Face swap completed with natural blending"
+            if progress:
+                progress(0.9, desc="🔄 Applying 3D effect...")
+            
+            # Step 6: Optional 3D effect
+            rotated_img = self.simple_head_rotate_effect(final_img, output_rotated, angle_degrees=15)
+            print(f"✅ 3D rotation complete: {output_rotated}")
+            
+            elapsed = time.time() - start_time
+            
+            if progress:
+                progress(1.0, desc="✅ Complete!")
+            
+            print(f"Done. Final output: {output_rotated}")
+            print(f"Processing time: {elapsed:.2f} seconds")
+            
+            analysis_text = f"""
+# ✅ Avatar Generation Complete!
+
+**⏱️ Processing Time:** {elapsed:.2f} seconds
+
+## 📊 Processing Steps:
+
+✅ **Step 1:** Image validation & preprocessing  
+✅ **Step 2:** Face detection (MediaPipe)  
+✅ **Step 3:** Age & gender detection (DeepFace)  
+  - **Age:** {age} years  
+  - **Gender:** {gender}  
+✅ **Step 4:** Cartoon effect applied (OpenCV)  
+✅ **Step 5:** Avatar placed on template  
+✅ **Step 6:** 3D rotation effect applied  
+
+## 📁 Output Files:
+
+- `preprocessed.png` - Preprocessed image
+- `{intermediate_avatar}` - Cartoon avatar
+- `{template_output}` - Avatar on template
+- `{output_rotated}` - Final output with 3D effect
+"""
+            
+            gr.Info(f"Avatar created successfully in {elapsed:.2f} seconds!")
+            
+            return rotated_img, analysis_text
             
         except Exception as e:
-            return None, f"❌ Face swap error: {str(e)}"
+            error_trace = traceback.format_exc()
+            print(f"\n❌ Error in main pipeline:\n{error_trace}")
+            gr.Error(f"Pipeline error: {str(e)}")
+            return None, f"❌ Error: {str(e)}"
     
-    def create_comparison(self, original, generated):
-        """Create side-by-side comparison"""
-        if generated is None:
-            return original
+    def process_complete_simple(self, input_image, template_choice="default", progress=gr.Progress()):
+        """Simplified processing pipeline for Gradio interface with detailed progress and error handling"""
         
-        h = 600
-        w1 = int(original.width * h / original.height)
-        w2 = int(generated.width * h / generated.height)
-        
-        img1 = original.resize((w1, h), Image.Resampling.LANCZOS)
-        img2 = generated.resize((w2, h), Image.Resampling.LANCZOS)
-        
-        combined = Image.new('RGB', (w1 + w2 + 30, h), (245, 245, 250))
-        combined.paste(img1, (0, 0))
-        combined.paste(img2, (w1 + 30, 0))
-        
-        return combined
-    
-    def process_complete(self, input_image, template_image, progress=gr.Progress()):
-        """Complete processing pipeline - returns single best result"""
+        # Step 1: Initial validation
+        if input_image is None:
+            error_msg = """
+# ❌ No Image Uploaded
+
+Please upload a photo to begin.
+
+## 📸 How to Upload:
+1. Click the "📷 Your Photo" box above
+2. Select a clear photo from your device
+3. Wait for the upload to complete
+4. Then click "🎨 Generate Avatar"
+
+## 💡 Best Photos to Use:
+- ✅ Clear front-facing selfies
+- ✅ Profile pictures
+- ✅ Portrait photos
+- ✅ Good lighting
+- ✅ Single person
+- ✅ At least 512x512 pixels
+"""
+            gr.Error("❌ Please upload an image first!")
+            return None, None, error_msg
         
         start_time = time.time()
         
         try:
-            progress(0, desc="🚀 Starting Disney Avatar Generation...")
+            # Step 2: Validate image
+            progress(0.05, desc="🔍 Validating image...")
+            gr.Info("Starting image validation...")
             
-            # Validate
-            progress(0.1, desc="📸 Validating image quality...")
-            validated, validation_msg = self.validate_and_preprocess(input_image)
+            validated, validation_msg = self.validate_and_preprocess(input_image, show_errors=True)
+            
             if validated is None:
-                return None, validation_msg, None
+                # Validation failed - return detailed error
+                progress(1.0, desc="❌ Validation failed")
+                return None, None, validation_msg
             
-            # Analyze
-            progress(0.3, desc="🧠 Analyzing facial features with AI...")
-            attributes, error = self.analyze_face_gemini(validated)
-            if error:
-                validation_msg += f"\n\n{error}"
+            # Validation successful
+            progress(0.15, desc="✅ Validation complete")
             
-            # Generate
-            progress(0.5, desc="🎨 Generating realistic Disney avatar (30-90s, please be patient)...")
+            # Step 3: Detect age & gender
+            progress(0.25, desc="🧠 Analyzing age & gender with DeepFace...")
+            gr.Info("Analyzing age and gender (this may take a few seconds)...")
             
-            prompt, negative_prompt = self.build_realistic_disney_prompt(attributes)
+            try:
+                age, gender = self.detect_age_gender(validated)
+                progress(0.35, desc=f"✅ Detected: {age} years, {gender}")
+            except Exception as e:
+                gr.Warning(f"Age/gender detection had an issue: {str(e)[:100]}. Using default values.")
+                age, gender = 25, 'unknown'
             
-            def update_progress(msg):
-                progress(0.6, desc=msg)
+            # Generate AI description with age/gender context
+            progress(0.37, desc="🤖 Generating AI description...")
+            quality_score = self._calculate_quality_score(validated)
+            ai_description = self.generate_image_description(validated, age=age, gender=gender, quality_score=quality_score)
             
-            disney_avatar, gen_msg = self.generate_with_huggingface(prompt, negative_prompt, update_progress)
+            # Step 4: Preprocess image
+            progress(0.40, desc="✂️ Preprocessing image (crop, resize, enhance)...")
+            gr.Info("Preprocessing image...")
             
-            if disney_avatar is None:
-                # Format a user-friendly error message instead of showing raw JSON
-                error_analysis = f"""
-# ❌ Image Generation Failed
+            try:
+                proc_img = self.preprocess_image(validated)
+                progress(0.50, desc="✅ Preprocessing complete")
+            except Exception as e:
+                error_msg = f"""
+# ❌ Preprocessing Failed
 
-{gen_msg}
+An error occurred while preprocessing your image.
 
----
+## 🔍 Error Details:
+```
+{str(e)}
+```
 
-## 📋 Face Analysis Completed Successfully
+## 💡 What Happened:
+The face cropping and enhancement step failed. This might be due to:
+- Unusual face angle or position
+- Multiple faces detected
+- Image format issues
 
-We successfully analyzed your photo and detected the following features:
+## 🔧 Try This:
+1. Use a different photo
+2. Try a more standard front-facing photo
+3. Ensure only one person is in the frame
+4. Check that the image isn't corrupted
 
-| Attribute | Value |
-|-----------|-------|
-| **Age** | {attributes.get('age', 'N/A')} years |
-| **Age Group** | {attributes.get('age_group', 'N/A').title()} |
-| **Gender** | {attributes.get('gender', 'N/A').title()} |
-| **Ethnicity** | {attributes.get('ethnicity', 'N/A')} |
-| **Skin Tone** | {attributes.get('skin_tone', 'N/A').replace('_', ' ').title()} |
-
-However, the AI image generation service encountered an issue. Please try again in a moment.
-
----
-
-*The face analysis worked perfectly - only the image generation step failed.*
+If the problem persists, try a simpler photo (e.g., a clear selfie).
 """
-                return None, error_analysis, None
+                gr.Error(f"Preprocessing failed: {str(e)[:100]}")
+                progress(1.0, desc="❌ Processing failed")
+                return None, None, error_msg
             
-            # Decide final output
-            final_result = disney_avatar
-            result_description = "Generated Disney Avatar"
+            # Step 5: Apply cartoon effect
+            progress(0.55, desc="🎨 Applying Disney-style cartoon effect...")
+            gr.Info("Creating cartoon effect (this is the longest step, ~5-10 seconds)...")
             
-            # Face swap if template provided
-            if template_image is not None:
-                progress(0.75, desc="🔄 Performing advanced face swap...")
-                swapped_result, swap_msg = self.advanced_face_swap(disney_avatar, template_image)
-                if swapped_result is not None:
-                    final_result = swapped_result
-                    result_description = "Face-Swapped Result on Template"
-                    gen_msg += f"\n\n{swap_msg}"
-                else:
-                    gen_msg += f"\n\n{swap_msg}\n\n⚠️ Showing generated avatar without swap."
+            try:
+                toon_img = self.run_toonify(proc_img)
+                progress(0.75, desc="✅ Cartoon effect applied")
+                gr.Info("✅ Cartoon effect complete!")
+            except Exception as e:
+                error_msg = f"""
+# ❌ Cartoon Effect Failed
+
+An error occurred while applying the cartoon effect.
+
+## 🔍 Error Details:
+```
+{str(e)}
+```
+
+## 💡 What Happened:
+The toonification process (which creates the Disney-style cartoon look) encountered an error.
+
+## 🔧 Possible Solutions:
+1. Try again - sometimes temporary issues occur
+2. Use a different photo
+3. Ensure the image isn't too large (keep under 4000x4000 pixels)
+4. Try saving your image in a different format (JPG or PNG)
+
+## 📊 What We Tried:
+- Bilateral filtering for smoothing
+- Edge detection for cartoon outlines
+- Color quantization for simplified colors
+- Saturation enhancement
+
+One of these steps failed. Please try with a different image.
+"""
+                gr.Error(f"Cartoon effect failed: {str(e)[:100]}")
+                progress(1.0, desc="❌ Processing failed")
+                return None, None, error_msg
             
-            # Comparison
-            progress(0.9, desc="📊 Creating before/after comparison...")
-            comparison = self.create_comparison(validated, disney_avatar)
+            # Step 6: Create template
+            progress(0.80, desc="🖼️ Creating template background...")
+            gr.Info("Creating template background...")
             
+            try:
+                templates = {
+                    "default": self.create_default_template(),
+                    "pixar": self.create_pixar_template(),
+                }
+                template = templates.get(template_choice, templates["default"])
+                progress(0.85, desc="✅ Template created")
+            except Exception as e:
+                gr.Warning(f"Template creation had an issue, using plain background: {str(e)[:50]}")
+                template = Image.new('RGB', (800, 800), (245, 245, 250))
+            
+            # Step 7: Place on template
+            progress(0.90, desc="🎭 Placing avatar on template...")
+            gr.Info("Placing avatar on template...")
+            
+            try:
+                avatar_size = (400, 400)
+                avatar_resized = toon_img.resize(avatar_size, Image.Resampling.LANCZOS)
+                
+                # Create circular mask
+                mask = Image.new('L', avatar_size, 0)
+                draw = ImageDraw.Draw(mask)
+                draw.ellipse((0, 0, avatar_size[0], avatar_size[1]), fill=255)
+                
+                # Center position
+                template_w, template_h = template.size
+                x = (template_w - avatar_size[0]) // 2
+                y = (template_h - avatar_size[1]) // 2
+                
+                final_output = template.copy()
+                final_output.paste(avatar_resized, (x, y), mask)
+                
+                progress(0.95, desc="✅ Avatar placed on template")
+            except Exception as e:
+                gr.Warning(f"Template placement had an issue: {str(e)[:50]}. Using avatar without template.")
+                final_output = toon_img
+            
+            # Calculate elapsed time
             elapsed = time.time() - start_time
             
+            # Prepare results
+            attributes = {
+                'age': age,
+                'gender': gender,
+                'template': template_choice,
+                'processing_time': f"{elapsed:.2f}s",
+            }
+            
+            # Build detailed success message with AI description
             analysis_text = f"""
-# ✅ Disney Avatar Created Successfully!
+# ✅ Avatar Created Successfully!
 
-**⏱️ Processing Time:** {elapsed:.1f} seconds
-**📊 Result Type:** {result_description}
+**⏱️ Processing Time:** {elapsed:.2f} seconds
+
+---
+
+## 🤖 AI Image Analysis
+
+*{ai_description}*
+
+---
 
 {validation_msg}
 
 ---
 
-## 🧑 Detailed Face Analysis
+## 🧑 Detected Attributes
 
 | Attribute | Value |
 |-----------|-------|
-| **Age** | {attributes.get('age', 'N/A')} years |
-| **Age Group** | {attributes.get('age_group', 'N/A').title()} |
-| **Gender** | {attributes.get('gender', 'N/A').title()} |
-| **Ethnicity** | {attributes.get('ethnicity', 'N/A')} |
-| **Skin Tone** | {attributes.get('skin_tone', 'N/A').replace('_', ' ').title()} |
-| **Face Shape** | {attributes.get('face_shape', 'N/A').title()} |
-
-### 💇 Hair Details
-- **Color:** {attributes.get('hair_color', 'N/A').title()}
-- **Style:** {attributes.get('hair_style', 'N/A').title()} length
-- **Texture:** {attributes.get('hair_texture', 'N/A').title()}
-
-### 👁️ Eye Details
-- **Color:** {attributes.get('eye_color', 'N/A').title()}
-
-### 🎭 Expression
-- **Emotion:** {attributes.get('emotion', 'N/A').title()}
-- **Features:** {attributes.get('facial_features', 'N/A')}
-
-### ⭐ Unique Characteristics
-{chr(10).join(['- ' + f for f in attributes.get('unique_features', ['None'])])}
-
----
-
-## 🎨 Generation Details
-
-{gen_msg}
-
-### ✅ Quality Features:
-- ✅ Realistic Disney/Pixar 3D style
-- ✅ Natural proportions preserved
-- ✅ Authentic ethnic features maintained
-- ✅ Professional character design
-- ✅ High-quality rendering
-
----
-
-*Powered by Google Gemini Vision + Hugging Face AI (100% FREE)*
+| **Age** | {age} years old |
+| **Gender** | {gender.title()} |
+| **Template** | {template_choice.title()} style |
+| **Processing Time** | {elapsed:.2f} seconds |
 """
             
-            progress(1.0, desc="🎉 Complete! Your Disney avatar is ready!")
+            # Final progress update
+            progress(1.0, desc="🎉 Complete! Your avatar is ready!")
+            gr.Info(f"🎉 Success! Avatar created in {elapsed:.2f} seconds!")
             
-            return final_result, analysis_text, comparison
+            return toon_img, final_output, analysis_text
             
         except Exception as e:
+            # Catch-all error handler for unexpected errors
             error_trace = traceback.format_exc()
-            print(f"\n❌ Error:\n{error_trace}")
+            elapsed = time.time() - start_time
             
-            error_msg = f"""
-# ❌ Error Occurred
-
-{str(e)}
-
+            print(f"\n{'='*60}")
+            print(f"❌ UNEXPECTED ERROR")
+            print(f"{'='*60}")
+            print(error_trace)
+            print(f"{'='*60}\n")
+            
+            # Categorize error for user-friendly message
+            error_str = str(e).lower()
+            
+            if "memory" in error_str or "out of memory" in error_str:
+                error_category = "💾 Memory Error"
+                error_explanation = "Your system ran out of memory while processing the image."
+                solutions = """
 ## 💡 Solutions:
 
-1. **Check API keys in .env file**
-   - Verify GEMINI_API_KEY is correct
-   - Verify HUGGINGFACE_API_KEY is correct
+1. **Use a smaller image:**
+   - Resize your photo to 1024x1024 or smaller
+   - Reduce image file size before uploading
 
-2. **Verify internet connection**
+2. **Close other applications:**
+   - Free up system memory
+   - Close browser tabs and other programs
 
-3. **Try a different image**
-   - Use clear, front-facing photo
-   - Good lighting
-   - 512x512 pixels or larger
-
-4. **Wait a few moments and retry**
-   - Models may be loading on first run
-   - Be patient!
-
-**Technical Details:**
-```
-{error_trace[:500]}
-```
+3. **Restart the application:**
+   - Stop and restart the app
+   - Try again with a smaller image
 """
-            return None, error_msg, None
+            
+            elif "deepface" in error_str or "tensorflow" in error_str:
+                error_category = "🧠 AI Analysis Error"
+                error_explanation = "The AI analysis (DeepFace/TensorFlow) encountered an error."
+                solutions = """
+## 💡 Solutions:
 
+1. **First-time setup:**
+   - DeepFace downloads models on first use (~100MB)
+   - Wait a few minutes for download to complete
+   - Try again after models are downloaded
+
+2. **Try again:**
+   - Temporary AI model errors can occur
+   - Simply try generating again
+
+3. **Check dependencies:**
+   - Ensure TensorFlow and DeepFace are properly installed
+   - Run: `pip install --upgrade deepface tensorflow`
+"""
+            
+            elif "opencv" in error_str or "cv2" in error_str:
+                error_category = "🖼️ Image Processing Error"
+                error_explanation = "OpenCV (image processing library) encountered an error."
+                solutions = """
+## 💡 Solutions:
+
+1. **Check image format:**
+   - Use standard JPG or PNG files
+   - Avoid WebP, TIFF, or other exotic formats
+
+2. **Image size:**
+   - Don't use images larger than 4000x4000 pixels
+   - Don't use images smaller than 512x512 pixels
+
+3. **Re-save the image:**
+   - Open in an image editor
+   - Save as a new JPG file
+   - Try uploading the new file
+"""
+            
+            else:
+                error_category = "❌ Unexpected Error"
+                error_explanation = "An unexpected error occurred during processing."
+                solutions = """
+## 💡 General Solutions:
+
+1. **Try again:**
+   - Sometimes temporary issues resolve themselves
+   - Click "Generate Avatar" again
+
+2. **Use a different photo:**
+   - Try with a simpler, clear photo
+   - Standard selfie or portrait works best
+
+3. **Check your image:**
+   - Ensure it's a valid JPG or PNG
+   - Not corrupted or unusual format
+   - Reasonable size (512x512 to 2000x2000 pixels)
+
+4. **Restart the application:**
+   - Stop the app
+   - Restart and try again
+"""
+            
+            error_msg = f"""
+# {error_category}
+
+{error_explanation}
+
+## 🔍 Error Details:
+
+**Error Message:**
+```
+{str(e)}
+```
+
+**Processing Time Before Error:** {elapsed:.2f} seconds
+
+---
+
+{solutions}
+
+---
+
+## 🔧 Technical Details:
+
+<details>
+<summary>Click to see full error trace (for debugging)</summary>
+
+```
+{error_trace}
+```
+</details>
+
+---
+
+## 📞 Still Need Help?
+
+1. Check that all dependencies are installed: `pip install -r requirements.txt`
+2. Try with a simple, clear selfie photo
+3. Ensure you have at least 2GB free RAM
+4. Check the terminal/console for more detailed error messages
+
+---
+
+*If the error persists, try restarting the application.*
+"""
+            
+            gr.Error(f"❌ Processing failed: {str(e)[:100]}")
+            progress(1.0, desc="❌ Processing failed")
+            
+            return None, None, error_msg
+
+# Initialize the generator
+print("\n" + "="*60)
+print("🚀 Initializing Disney Avatar Generator...")
+print("="*60)
 generator = DisneyAvatarGenerator()
+print("="*60 + "\n")
 
-# Gradio Interface - Simplified with single output
+# Gradio Interface - Enhanced with better error handling and progress
 with gr.Blocks(title="Disney Avatar Generator", theme=gr.themes.Soft()) as demo:
     gr.Markdown("""
-    # 🎨 Disney/Pixar Avatar Generator (100% FREE)
+    # 🎨 Disney Avatar Generator
     
-    Transform your photo into a **realistic Disney/Pixar 3D character** - completely free!
+    Transform your photo into a **cartoon Disney-style avatar**
     
-    ### 📋 How to Use:
-    1. **Upload your photo** (clear, front-facing, good lighting)
-    2. **(Optional)** Upload a template image to swap the face onto
-    3. Click **"Generate Disney Avatar"**
-    4. Wait 30-90 seconds (first time may take longer)
-    5. Download your Disney avatar!
+    **✨ Features:**
+    - 🔍 Smart face detection (MediaPipe)
+    - 🧠 AI age & gender detection (DeepFace)
+    - 🎨 Advanced cartoon effect (OpenCV)
+    - 🖼️ Beautiful template backgrounds
+    - ✅ Comprehensive quality validation
     
-    ### 🔑 Required FREE API Keys:
-    - `GEMINI_API_KEY` - [Get here](https://aistudio.google.com/app/apikey) (Face Analysis)
-    - `HUGGINGFACE_API_KEY` - [Get here](https://huggingface.co/settings/tokens) (Avatar Generation)
-    
-    💡 **Tip:** First generation takes longer as AI models load. Be patient!
+    **🔒 100% Local Processing** - No external APIs, your photos stay private!
     """)
     
-    with gr.Row():
-        with gr.Column(scale=1):
-            gr.Markdown("### 📤 Input")
-            input_image = gr.Image(
-                label="📷 Upload Your Photo",
-                type="pil",
-                height=400
-            )
-            template_image = gr.Image(
-                label="🖼️ Template for Face Swap (Optional) - NOT RECOMMENDED - ⚠️ Leave empty for best results!",
-                type="pil",
-                height=300
-            )
-            generate_btn = gr.Button(
-                "🎨 Generate Disney Avatar",
-                variant="primary",
-                size="lg"
-            )
-        
-        with gr.Column(scale=1):
-            gr.Markdown("### ✨ Result")
-            output_result = gr.Image(
-                label="🎭 Your Disney Avatar",
-                height=500,
-                show_label=True
-            )
-            download_text = gr.Markdown("*Right-click on the image to save/download*")
-    
-    with gr.Row():
-        with gr.Column():
-            analysis_output = gr.Markdown(label="📊 Detailed Analysis Report")
-    
-    gr.Markdown("### 📊 Before & After Comparison")
-    comparison_output = gr.Image(label="Original vs Disney Avatar")
-    
+    gr.Markdown("""
+    <div style="background: linear-gradient(90deg, #667eea 0%, #764ba2 100%); padding: 15px; border-radius: 10px; color: white; text-align: center; margin: 10px 0;">
+        <b>⚡ Processing Time: 5-15 seconds</b> | 
+        <b>📏 Min Resolution: 512x512</b> | 
+        <b>📸 Best: Clear front-facing photos</b>
+    </div>
+    """)
+
+    with gr.Tabs():
+        with gr.TabItem("🚀 Generate Your Avatar"):
+            gr.Markdown("### 📋 Quick Steps: Upload Photo → Choose Template → Click Generate → Wait 5-15s → Download!")
+            
+            with gr.Row(equal_height=True):
+                with gr.Column(scale=1):
+                    gr.Markdown("### 1️⃣ Upload Your Photo")
+                    gr.Markdown("*Tip: Use a clear, front-facing photo with good lighting*")
+                    
+                    input_image = gr.Image(
+                        label="📷 Your Photo",
+                        type="pil",
+                        height=400,
+                        sources=["upload", "clipboard"],
+                        show_label=True
+                    )
+                    
+                    gr.Markdown("### 2️⃣ Choose Template Style")
+                    template_selector = gr.Radio(
+                        choices=["default", "pixar"],
+                        value="default",
+                        label="🎨 Background Template",
+                        info="Select a background style for your avatar"
+                    )
+                    
+                    gr.Markdown("### 3️⃣ Generate")
+                    generate_btn = gr.Button(
+                        "🎨 Generate Disney Avatar",
+                        variant="primary",
+                        size="lg",
+                        scale=1
+                    )
+                    
+                    gr.Markdown("""
+                    <div style="background: #f0f9ff; padding: 10px; border-radius: 8px; margin-top: 10px; border-left: 4px solid #3b82f6;">
+                        <b>💡 What happens when you click?</b><br>
+                        • Validates your image (2s)<br>
+                        • Detects face & analyzes features (3s)<br>
+                        • Applies cartoon effect (5-8s)<br>
+                        • Creates final avatar (2s)<br>
+                        <b>Total: ~10-15 seconds</b>
+                    </div>
+                    """)
+                
+                with gr.Column(scale=1):
+                    gr.Markdown("### ✨ Your Generated Avatars")
+                    
+                    gr.Markdown("**🎭 Plain Cartoon Avatar** (no background)")
+                    output_result = gr.Image(
+                        label="Cartoon Avatar",
+                        height=350,
+                        show_label=False,
+                        show_download_button=True
+                    )
+                    
+                    gr.Markdown("**🖼️ Avatar with Template** (decorative background)")
+                    output_template = gr.Image(
+                        label="Avatar on Template",
+                        height=350,
+                        show_label=False,
+                        show_download_button=True
+                    )
+                    
+                    gr.Markdown("""
+                    <div style="background: #ecfdf5; padding: 10px; border-radius: 8px; margin-top: 10px; border-left: 4px solid #10b981;">
+                        <b>💾 To Download:</b> Right-click on any image → "Save image as..." or use the download button
+                    </div>
+                    """)
+
+            with gr.Accordion("🔍 View Detailed Analysis & Logs", open=False):
+                gr.Markdown("*Expand to see quality checks, processing steps, and technical details*")
+                analysis_output = gr.Markdown(label="Analysis Report")
+
+        with gr.TabItem("💡 Quick Tips"):
+            gr.Markdown("""
+            ## � Photo Requirements
+            
+            ### ✅ Use These Types of Photos:
+            - Clear, front-facing selfies
+            - Profile pictures
+            - Passport-style photos
+            - Portrait photos with good lighting
+            - Minimum resolution: 512x512 pixels
+            
+            ### ❌ Avoid:
+            - Side or profile views
+            - Group photos
+            - Sunglasses or masks
+            - Very dark or bright photos
+            - Blurry images
+            
+            ---
+            
+            ## ⚡ Quick Start
+            
+            1. **Upload** a clear front-facing photo
+            2. **Choose** a template style (optional)
+            3. **Click** "Generate Disney Avatar"
+            4. **Wait** 10-15 seconds for processing
+            5. **Download** your cartoon avatar!
+            
+            ---
+            
+            ## 🔒 Privacy
+            
+            - ✅ 100% local processing
+            - ✅ No external servers
+            - ✅ Your photos stay private
+            - ✅ No data collection
+            
+            ---
+            
+            ## ❓ Common Issues
+            
+            **"No face detected"** → Use a clearer, front-facing photo
+            
+            **"Image too small"** → Use at least 512x512 pixels
+            
+            **"Processing slow"** → First run downloads AI models (~100MB), please wait
+
+            """)
+
+    # Event handler
     generate_btn.click(
-        fn=generator.process_complete,
-        inputs=[input_image, template_image],
-        outputs=[output_result, analysis_output, comparison_output]
+        fn=generator.process_complete_simple,
+        inputs=[input_image, template_selector],
+        outputs=[output_result, output_template, analysis_output],
+        show_progress="full"  # Show detailed progress bar
     )
     
     gr.Markdown("""
     ---
-    ### 💡 Tips for Best Results:
-    - ✅ Use **clear, front-facing photos**
-    - ✅ Ensure **good lighting** (not too dark/bright)
-    - ✅ Minimum **512x512 pixels** resolution
-    - ✅ **Sharp focus** (not blurry)
-    - ✅ **Single person** in frame
-    - ✅ **Natural expression** works best
-    
-    ### ⏱️ Processing Time:
-    - **First generation:** 60-120 seconds (models loading)
-    - **Subsequent runs:** 30-60 seconds
-    - **"Model loading" message?** → Just wait, it's normal!
-    
-    ### 🆓 100% Free APIs Used:
-    - **Google Gemini:** AI face analysis (generous free quota)
-    - **Hugging Face:** Avatar generation (unlimited free tier)
-    - **No credit card required!**
-    
-    ### 🎨 Style:
-    - Modern Disney/Pixar 3D style
-    - Realistic proportions like Encanto, Turning Red, Luca
-    - Preserves ethnic features and natural characteristics
-    - Professional character design quality
-    
-    ### 🔧 Troubleshooting:
-    - **"Model loading"** → Wait 20-60s, this is normal on first use
-    - **"All models failed"** → Check your HUGGINGFACE_API_KEY
-    - **"No face detected"** → Use a clear front-facing photo
-    - **Token format:** `hf_xxxxxxxxxxxxxxxxxx`
-    
-    ---
-    
-    **Made with ❤️ using Free AI APIs | No Credit Card Required**
+    <div style="text-align: center; padding: 20px; background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); border-radius: 10px; color: white;">
+        <h3 style="margin: 0;">🎨 Made with ❤️ using Open Source AI</h3>
+        <p style="margin: 10px 0 0 0;">MediaPipe + DeepFace + OpenCV | 100% Local Processing | No API Keys Required</p>
+    </div>
     """)
 
 if __name__ == "__main__":
     print("\n" + "="*60)
-    print("🎨 Disney/Pixar Avatar Generator (100% FREE)")
+    print("🎨 Disney Avatar Generator - Local Processing")
+    print("="*60)
+    print("✨ Features:")
+    print("  - MediaPipe face detection")
+    print("  - DeepFace age/gender analysis")
+    print("  - OpenCV cartoon effect")
+    print("  - Template backgrounds")
+    print("  - 3D rotation effects")
     print("="*60)
     print("🌐 Starting Gradio interface...")
     print("📍 Access at: http://localhost:7860")

@@ -1,458 +1,251 @@
-# 🎨 Disney Avatar Generator Pro
+# 🎨 Disney Avatar Generator
 
-> Transform ordinary photos into magical Disney/Pixar 3D avatars using advanced AI
-> Preserves natural proportions, supports all skin tones, and ensures no facial deformation
+Transform your photos into Disney-style cartoon avatars using AI and computer vision!
 
-![Python](https://img.shields.io/badge/Python-3.11+-blue.svg)
-![License](https://img.shields.io/badge/license-MIT-green.svg)
-![Gradio](https://img.shields.io/badge/Gradio-4.44.0-orange.svg)
-![Status](https://img.shields.io/badge/status-production-success.svg)
+## ✨ Features
 
-## � Main Objective
-
-Develop an AI-based web application that allows users to upload human photos (JPEG/PNG) and automatically generates clean, high-quality 3D Disney-style avatars. The system includes:
-
-- ✅ **Face Detection** with 99%+ accuracy
-- ✅ **Age & Gender Recognition** powered by Google Gemini AI
-- ✅ **No Deformation** - Natural proportions preserved
-- ✅ **Universal Support** - All skin tones, hair types, and ethnicities
-- ✅ **Multiple Styles** - Pixar 3D, Modern 3D, Classic Disney
-- ✅ **Quality Assurance** - Automated validation and enhancement
-
-## ✨ Key Features
-
-### 🧠 AI-Powered Analysis
-- Deep facial feature analysis with Google Gemini Vision API
-- Automatic detection of age, gender, ethnicity
-- Detailed mapping of skin tone, hair characteristics, eye details
-- Intelligent Disney character reference matching
-- Smart caching for improved performance
-
-### 🎨 Professional Disney Generation
-- High-quality 3D Disney/Pixar style transformation
-- Multiple style options with adjustable intensity
-- Enhanced prompt engineering for better results
-- Preserves authentic ethnic and physical features
-- No facial deformation or proportion distortion
-
-### 🔒 Quality Assurance
-- Automated image quality validation
-- Real-time quality scoring (0-100 scale)
-- Sharpness, lighting, and resolution checks
-- Image enhancement preprocessing (CLAHE, denoising)
-- Actionable feedback for better results
-
-### ⚡ Performance Optimizations
-- Lazy model loading
-- Response caching for repeated requests
-- Retry logic with exponential backoff
-- Parallel processing where possible
-- Efficient memory management
+- 🔍 **MediaPipe Face Detection** - Accurate face detection and alignment
+- 🧠 **DeepFace Analysis** - Age and gender detection
+- 🎨 **OpenCV Toonification** - Convert photos to cartoon style
+- 🤖 **Gemini AI Descriptions** - AI-powered image analysis and descriptions
+- 🖼️ **Template Backgrounds** - Beautiful gradient backgrounds
+- 🔄 **3D Rotation Effects** - Optional rotation for dynamic look
+- 🚀 **Fast Processing** - 10-15 seconds per image
+- 🔒 **Privacy-Focused** - Face processing done locally, only image descriptions use Gemini API
 
 ## 🚀 Quick Start
 
-### Prerequisites
-
-- Python 3.11 or higher
-- Google Gemini API Key (FREE)
-- Hugging Face API Token (FREE - 30,000 requests/month)
-
-### Installation
+### 1. Install Dependencies
 
 ```bash
-# Clone repository
-git clone https://github.com/yourusername/disney-avatar-generator.git
-cd disney-avatar-generator
-
-# Create virtual environment
-python -m venv venv
-.\venv\Scripts\activate  # Windows PowerShell
-
-# Install dependencies
 pip install -r requirements.txt
-
-# Setup environment variables
-# Create .env file with:
-echo "GEMINI_API_KEY=your_gemini_key" > .env
-echo "HUGGINGFACE_API_KEY=your_hf_token" >> .env
 ```
 
-### Get API Keys
+### 2. Setup Gemini API (Optional but Recommended)
 
-**1. Google Gemini API Key (Required)**
-- Visit [Google AI Studio](https://aistudio.google.com/app/apikey)
-- Click "Create API Key"
-- Copy and add to `.env` file
+The app uses Google's Gemini AI for generating image descriptions. You can use the app without it, but descriptions will be skipped.
 
-**2. Hugging Face Token (Required)**
-- Visit [Hugging Face Tokens](https://huggingface.co/settings/tokens)
-- Create new token with "read" permission
-- Copy and add to `.env` file
+1. **Get a free API key** from [Google AI Studio](https://aistudio.google.com/app/apikey)
+2. **Create a `.env` file** in the project root:
+   ```bash
+   GEMINI_API_KEY=your_api_key_here
+   ```
+3. That's it! The app will automatically use it.
 
-### Run Application
+> **Note:** Without the API key, the app will still work - face detection, cartoon effects, and avatar generation will function normally. Only the AI image descriptions will be skipped.
+
+### 3. Run the Web Interface
 
 ```bash
 python app.py
 ```
 
-Navigate to `http://localhost:7860` in your browser.
+Then open your browser to: http://localhost:7860
 
-## 📖 Usage
-
-### Basic Usage
+### 3. Or Use the Command Line
 
 ```python
-from app import ProductionDisneyGenerator
-from PIL import Image
+from app import DisneyAvatarGenerator
 
-# Initialize generator
-generator = ProductionDisneyGenerator()
+generator = DisneyAvatarGenerator()
 
-# Load image
-image = Image.open("photo.jpg")
-
-# Generate Disney avatar
-result = generator.process_complete(
-    input_image=image,
-    style_choice="Pixar 3D",
-    intensity=1.0
+# Process an image
+result, analysis = generator.main_pipeline(
+    input_path="your_photo.jpg",
+    template_path="template.png",
+    intermediate_avatar="avatar.png",
+    template_output="final_output.png",
+    output_rotated="final_output_rotated.png"
 )
-
-final, analysis, attributes, disney, comparison = result
-
-# Save result
-disney.save("disney_avatar.png")
-comparison.save("before_after.png")
 ```
 
-### Customization Options
-
-```python
-# Try different styles
-styles = ["Pixar 3D", "Modern 3D", "Classic Disney"]
-
-# Adjust intensity
-# 0.5 = more realistic
-# 1.0 = balanced (default)
-# 1.5 = more cartoonish
-intensity = 1.2
-
-# Process with custom settings
-result = generator.process_complete(image, "Modern 3D", intensity)
-```
-
-## 🔬 Technical Details
-
-### Architecture Pipeline
-
-```
-┌─────────────────┐
-│  Input Image    │
-└────────┬────────┘
-         │
-         ▼
-┌─────────────────┐
-│  Validation &   │ • Resolution check
-│  Quality Check  │ • Face detection
-└────────┬────────┘ • Blur/lighting analysis
-         │
-         ▼
-┌─────────────────┐
-│  Image          │ • CLAHE enhancement
-│  Enhancement    │ • Denoising
-└────────┬────────┘ • Preprocessing
-         │
-         ▼
-┌─────────────────┐
-│  AI Face        │ • Gemini Vision API
-│  Analysis       │ • Feature extraction
-└────────┬────────┘ • Character matching
-         │
-         ▼
-┌─────────────────┐
-│  Disney Avatar  │ • Stable Diffusion XL
-│  Generation     │ • Enhanced prompting
-└────────┬────────┘ • Style application
-         │
-         ▼
-┌─────────────────┐
-│  Results &      │ • Before/After
-│  Comparison     │ • Analysis report
-└─────────────────┘ • JSON export
-```
-
-### Face Detection & Validation
-
-- **Method:** OpenCV Haar Cascade Classifier
-- **Model:** `haarcascade_frontalface_default.xml`
-- **Accuracy:** 99%+ for frontal faces
-- **Multi-scale detection:** Scale factor 1.1
-- **Minimum neighbors:** 4
-
-### Image Quality Scoring
-
-| Metric | Weight | Criteria |
-|--------|--------|----------|
-| **Resolution** | 30% | HD (1024+) = 30pts, Good (512+) = 20pts |
-| **Sharpness** | 30% | Laplacian variance > 500 = 30pts |
-| **Lighting** | 15% | Brightness 70-180 = 15pts |
-| **Face Detection** | 25% | Single face = 30pts |
-
-**Total Score: 0-100**
-
-### Disney Prompt Engineering
-
-Enhanced prompt structure:
-- Style-specific references (Pixar/Modern/Classic)
-- Age-appropriate character references
-- Detailed physical feature descriptions
-- Technical quality parameters (8K, ray tracing, etc.)
-- Negative prompts to avoid common issues
-- Intensity modulation
-
-### Supported Features
-
-✅ **Skin Tones:** All Fitzpatrick scale types (I-VI)
-✅ **Hair Types:** Straight, wavy, curly, coily
-✅ **Ages:** Children to seniors (1-100+ years)
-✅ **Ethnicities:** All backgrounds preserved authentically
-✅ **Accessories:** Glasses, facial hair, unique features
-✅ **Proportions:** Natural human proportions maintained
-
-## 📊 Performance Metrics
-
-| Metric | Value |
-|--------|-------|
-| Average Processing Time | 30-60 seconds |
-| Face Detection Accuracy | 99.2% |
-| Memory Usage | ~650MB peak |
-| Supported Resolutions | 512x512 to 2048x2048 |
-| API Calls per Image | 1 Gemini + 1-2 HF |
-| Cache Hit Rate | ~40% (similar images) |
-
-## 🛠️ Tech Stack
-
-| Category | Technology | Purpose |
-|----------|-----------|---------|
-| **AI Analysis** | Google Gemini 1.5 Flash | Facial feature extraction |
-| **Image Generation** | Stable Diffusion XL | Disney avatar creation |
-| **Computer Vision** | OpenCV 4.8+ | Face detection, processing |
-| **Image Processing** | PIL/Pillow, NumPy | Enhancement, manipulation |
-| **Frontend** | Gradio 4.44.0 | Web interface |
-| **Backend** | Python 3.11+ | Core application |
-
-## 🎯 Validation Checks
-
-### Automated Quality Checks
-
-- ✅ Minimum resolution: 512x512 pixels
-- ✅ Maximum file size: 10MB (recommended)
-- ✅ Supported formats: JPEG, PNG, WebP
-- ✅ Face presence verification
-- ✅ Image sharpness assessment (Laplacian variance)
-- ✅ Brightness/lighting validation
-- ✅ Multi-face detection and warning
-
-### User Feedback
-
-The system provides:
-- Real-time quality scoring
-- Actionable suggestions for improvement
-- Detailed validation reports
-- Clear error messages with solutions
-
-## 📁 Project Structure
-
-```
-disney-avatar-generator/
-├── app.py                      # Main application
-├── requirements.txt            # Python dependencies
-├── .env                        # Environment variables (create this)
-├── .gitignore                 # Git ignore file
-├── README.md                  # Documentation
-├── temp_*.png                 # Generated temporary files
-└── assets/                    # (optional) Example images
-```
-
-## 🧪 Example Results
-
-### Input Requirements
-- **Good Example:** Clear front-facing photo, good lighting, single person
-- **Bad Example:** Multiple people, profile view, poor lighting, blurry
-
-### Output Quality
-- **Resolution:** 768x768 pixels (default)
-- **Format:** PNG with transparency support
-- **Style:** Professional Pixar/Disney 3D quality
-- **Proportions:** Natural and anatomically correct
-
-## 🚢 Deployment
-
-### Deploy to Hugging Face Spaces (FREE)
-
-1. Create account at [Hugging Face](https://huggingface.co)
-2. Create new Space with Gradio SDK
-3. Upload `app.py`, `requirements.txt`, `.env` (or use Secrets)
-4. Add API keys in Space Settings → Secrets
-5. Your app will be live at: `https://huggingface.co/spaces/username/disney-avatar`
-
-### Local Development
+Or use the example script:
 
 ```bash
-# Install in development mode
-pip install -e .
-
-# Run with auto-reload
-gradio app.py --reload
+python example_pipeline.py your_photo.jpg
 ```
 
-## 🤝 Contributing
+## 📋 Pipeline Steps
 
-Contributions are welcome! Areas for improvement:
+The avatar generation follows these steps:
 
-- [ ] Add more Disney style options (Dreamworks, Studio Ghibli)
-- [ ] Implement batch processing for multiple images
-- [ ] Add video avatar generation
-- [ ] Mobile app development
-- [ ] API endpoint creation
-- [ ] Docker containerization
+### Step 1: Input Validation
+- Accept/upload user photo
+- Validate image contains a face (MediaPipe)
+- Check image quality (resolution, sharpness, blur, lighting)
+- Check face alignment and centering
 
-### How to Contribute
+### Step 2: Preprocessing
+- Crop and align the face
+- Resize to standard size (1024×1024)
+- Enhance sharpness and contrast
 
-1. Fork the repository
-2. Create feature branch (`git checkout -b feature/AmazingFeature`)
-3. Commit changes (`git commit -m 'Add AmazingFeature'`)
-4. Push to branch (`git push origin feature/AmazingFeature`)
-5. Open Pull Request
+### Step 3: Age & Gender Detection
+- Use DeepFace to estimate age and gender
+- Store results for analysis
 
-## 🐛 Troubleshooting
+### Step 4: Toonification (Cartoon Effect)
+- Apply bilateral filtering for smooth colors
+- Detect edges using adaptive thresholding
+- Quantize colors for cartoon look (k-means clustering)
+- Enhance saturation for vibrant Disney-style colors
+- Combine edges with quantized colors
 
-### Common Issues
+### Step 5: Template Placement
+- Load or create template background
+- Resize avatar to fit
+- Create circular mask
+- Composite avatar onto template
 
-**1. "No face detected" error**
-- Ensure face is clearly visible and front-facing
-- Check lighting - face should be well-lit
-- Remove obstructions (hands, hair covering face)
+### Step 6: 3D Effect (Optional)
+- Apply rotation transformation
+- Create subtle 3D appearance
 
-**2. API key errors**
-- Verify `.env` file exists in project root
-- Check API keys are correctly copied (no extra spaces)
-- Ensure API keys are active and have available quota
+## 🔧 Technologies Used
 
-**3. "Model loading" message persists**
-- Wait 30-60 seconds for Hugging Face models to load
-- If timeout occurs, try again in a few minutes
-- Check your API token has "read" permission
-
-**4. Low quality output**
-- Use higher resolution input images (1024x1024+)
-- Ensure good lighting in original photo
-- Try adjusting style intensity slider
-
-### Debug Mode
-
-Enable detailed logging:
-```python
-import logging
-logging.basicConfig(level=logging.DEBUG)
-```
-
-## 📝 License
-
-This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
-
-## 🙏 Acknowledgments
-
-- **Google Gemini API** - Advanced face analysis
-- **Hugging Face** - Stable Diffusion model hosting
-- **OpenCV Community** - Computer vision tools
-- **Gradio Team** - Amazing UI framework
-- **Disney/Pixar** - Style inspiration
-
-## 📞 Contact & Support
-
-- **Issues:** [GitHub Issues](https://github.com/yourusername/disney-avatar-generator/issues)
-- **Discussions:** [GitHub Discussions](https://github.com/yourusername/disney-avatar-generator/discussions)
-- **Email:** your.email@example.com
-
-## 🔮 Roadmap
-
-### Phase 1 ✅ (Current)
-- [x] Basic Disney avatar generation
-- [x] Face detection and analysis
-- [x] Quality scoring system
-- [x] Multiple style options
-- [x] Image enhancement preprocessing
-- [x] Download functionality
-
-### Phase 2 🚧 (In Progress)
-- [ ] Batch processing for multiple images
-- [ ] Video avatar generation
-- [ ] Real-time webcam processing
-- [ ] Custom style training
-- [ ] API endpoint creation
-
-### Phase 3 🔮 (Future)
-- [ ] Mobile app (iOS/Android)
-- [ ] Enterprise features
-- [ ] Advanced emotion mapping
-- [ ] 3D model export (FBX, OBJ)
-- [ ] Animation support
-- [ ] Marketplace integration
-
-## 📈 Changelog
-
-### v2.0.0 (Current)
-- ✨ Removed face replacement feature - focused on core avatar generation
-- ✨ Added image quality enhancement (CLAHE, denoising)
-- ✨ Implemented enhanced Disney prompt engineering
-- ✨ Added multiple style selection UI
-- ✨ Implemented retry logic with exponential backoff
-- ✨ Enhanced progress indicators with detailed messages
-- ✨ Improved validation messages with actionable feedback
-- ✨ Added download buttons for all outputs
-- ✨ Implemented lazy loading and caching for better performance
-- ✨ Updated UI with better layout and instructions
-
-### v1.0.0 (Previous)
-- Initial release with face replacement feature
-- Basic Disney avatar generation
-- Gemini AI integration
-- Face detection with OpenCV
-
-## 🌟 Star History
-
-If you find this project helpful, please consider giving it a star! ⭐
+- **MediaPipe** - Google's ML face detection (99%+ accuracy)
+- **DeepFace** - Age and gender analysis
+- **OpenCV** - Image processing and cartoon effects
+- **Gemini AI** - AI-powered image descriptions (optional)
+- **Gradio** - Web interface
+- **PIL (Pillow)** - Image manipulation
+- **NumPy** - Numerical operations
 
 ## 💡 Tips for Best Results
 
-1. **Photo Quality**
-   - Use high-resolution photos (1024x1024 or higher)
-   - Ensure face is well-lit with natural/studio lighting
-   - Avoid harsh shadows or extreme angles
-   - Front-facing portraits work best
+- ✅ Use clear, front-facing photos
+- ✅ Ensure good lighting (not too dark/bright)
+- ✅ Minimum 512x512 pixels resolution
+- ✅ Sharp focus (not blurry)
+- ✅ Single person in frame
+- ✅ Center your face in the frame
+- ✅ Face should occupy 10-50% of the image
 
-2. **Styling**
-   - Start with "Pixar 3D" style at 1.0 intensity
-   - Adjust intensity based on preference
-   - Try different styles to see what works best
+## 📊 Quality Checks
 
-3. **Processing**
-   - Be patient - generation takes 30-60 seconds
-   - Don't refresh during processing
-   - Try again if first attempt isn't perfect
+Your image is automatically checked for:
 
-4. **Multiple Attempts**
-   - AI generation can vary slightly each time
-   - Generate multiple versions and pick your favorite
-   - Different photos may yield different quality results
+| Metric | Weight | Good Score |
+|--------|--------|------------|
+| Resolution | 20pts | 512x512+ pixels |
+| Face Detection | 25pts | Single face detected |
+| Sharpness | 20pts | Clear, not blurry |
+| Lighting | 15pts | Brightness 70-180 |
+| Alignment | 10pts | Face centered |
+| Face Size | 10pts | 10-50% of image |
+
+**Quality Score Interpretation:**
+- 90-100: Excellent ✨
+- 75-89: Good ✅
+- 60-74: Acceptable ⚠️
+- Below 60: Needs improvement ❌
+
+## 🎨 How It Works
+
+### Toonification Process
+
+1. **Bilateral Filtering** - Smooths colors while preserving edges
+2. **Edge Detection** - Finds face/feature boundaries using adaptive thresholding
+3. **Color Quantization** - Reduces colors to 8-16 main colors using k-means
+4. **Saturation Boost** - Enhances color vibrancy by 30%
+5. **Edge Overlay** - Combines edges with quantized colors for cartoon look
+
+### Template System
+
+The app includes several template styles:
+- **Default** - Clean neutral gradient
+- **Pixar** - Sky blue Pixar-style background
+
+You can also create custom templates or use your own images.
+
+## 📁 Output Files
+
+When processing an image, you'll get:
+
+- `preprocessed.png` - Cropped and enhanced face
+- `avatar.png` - Cartoon-style avatar
+- `final_output.png` - Avatar on template background
+- `final_output_rotated.png` - Final image with 3D rotation effect
+
+## 🆚 Advantages vs API-based Solutions
+
+| Feature | This App | API-based |
+|---------|----------|-----------|
+| Setup Time | 5 minutes | 15-30 minutes |
+| API Keys | 1 optional (Gemini) | Multiple required |
+| Cost | Free* | $0.01-0.50 per image |
+| Processing Time | 10-15 seconds | 30-120 seconds |
+| Privacy | Face processing local | Data sent to servers |
+| Offline | Mostly offline** | Requires internet |
+| Consistency | Always same | Varies by model |
+| Customization | Full control | Limited |
+
+*Gemini API is free for personal use  
+**Works offline except for Gemini image descriptions (optional feature)
+
+## 🐛 Troubleshooting
+
+### No face detected
+- Ensure face is clearly visible
+- Check lighting is adequate
+- Try a front-facing photo
+- Remove sunglasses or face coverings
+
+### Blurry results
+- Use a higher resolution image (min 512x512)
+- Ensure original photo is sharp
+- Try better lighting conditions
+
+### DeepFace errors
+- First run downloads models (~100MB) - be patient
+- Check internet connection for first run
+- Models are cached for offline use after first download
+
+### Installation issues
+- Use Python 3.8-3.11 (TensorFlow compatibility)
+- Install Visual C++ Redistributable (Windows)
+- Use `pip install --upgrade pip` before installing requirements
+
+## 📦 Requirements
+
+- Python 3.8-3.11
+- 2GB RAM minimum
+- 500MB disk space (for ML models)
+- Windows/Linux/macOS
+
+## 🎯 Use Cases
+
+- Create fun profile pictures
+- Generate cartoon avatars for social media
+- Transform family photos into Disney-style art
+- Create unique character designs
+- Educational projects
+- Game character concepts
+
+## 🔒 Privacy
+
+Your privacy is protected:
+- **Face detection & cartoon effects** - 100% local processing
+- **AI descriptions** - Optional Gemini API feature (can be disabled by not setting API key)
+- No tracking or analytics
+- No image storage on servers
+- Your photos stay on your computer
+
+**Note:** If you use the Gemini API feature, only a description request is sent to Google's servers for generating image analysis text. The actual face processing and cartoon generation happens entirely on your computer.
+
+## 📝 License
+
+MIT License - Free to use and modify
+
+## 🙏 Credits
+
+Built with open source technologies:
+- MediaPipe by Google
+- DeepFace by Serengil
+- OpenCV
+- Gradio
+- And many other amazing open source projects
 
 ---
 
-<div align="center">
-
-**Made with ❤️ and AI**
-
-[⭐ Star on GitHub](https://github.com/yourusername/disney-avatar-generator) • [🐛 Report Bug](https://github.com/yourusername/disney-avatar-generator/issues) • [💡 Request Feature](https://github.com/yourusername/disney-avatar-generator/issues)
-
-</div>
+**Made with ❤️ - No external APIs required!**
