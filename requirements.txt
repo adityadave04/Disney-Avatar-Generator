@@ -1,16 +1,22 @@
 # Core Dependencies
 gradio>=4.44.0
-numpy>=1.26.0
+numpy<2.0.0,>=1.26.0
 opencv-python>=4.8.0
 Pillow>=10.0.0
 python-dotenv>=1.0.0
 
-# AI/ML Libraries
+# Gemini AI
 google-generativeai>=0.3.0
 
-# Utilities
-requests>=2.31.0
+# DeepFace with compatible Flask versions
+deepface>=0.0.79
+Flask>=2.0.0,<3.0.0
+flask-cors>=4.0.1
+Werkzeug>=2.0.0,<3.0.0
 
-# Optional (if you want to add InsightFace later)
-# insightface
-# onnxruntime-gpu  # or onnxruntime for CPU only
+# TensorFlow & Keras (for DeepFace)
+tensorflow>=2.13.0,<2.20.0
+tf-keras>=2.13.0
+
+# Face Detection & Analysis
+mediapipe>=0.10.0
